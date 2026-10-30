@@ -2,14 +2,23 @@ version: '3.8'
 
 services:
   # ============================================================
-  # WEB UI - The main interface you interact with
-  # Open http://localhost:8501 in your browser
+  # WEB UI - Tiger Surveillance Dashboard
+  # Open http://localhost:8501 in your browser (or use the Ngrok URL)
+  # Login: admin / tiger2026
   # ============================================================
   web_ui:
+    image: docker_app-web_ui:latest
     build: ./web_ui
     container_name: tiger_web_ui
     ports:
       - "8501:8501"
+    environment:
+      - AUTH_USERNAME=admin
+      - AUTH_PASSWORD=tiger2026
+    volumes:
+      - ./web_ui/app.py:/app/app.py:ro
+      - ./web_ui/templates:/app/templates:ro
+      - ./web_ui/static:/app/static:ro
     depends_on:
       - resnet_api
       - vgg_api
@@ -21,64 +30,112 @@ services:
       - tiger_network
 
   # ============================================================
-  # MODEL 1: ResNet18 - Lightweight classification backbone
+  # NGROK TUNNEL - Exposes dashboard via a permanent HTTPS URL
+  # URL: https://wriggly-nurture-dish.ngrok-free.dev
+  # ============================================================
+  ngrok:
+    image: ngrok/ngrok:latest
+    container_name: tiger_ngrok
+    restart: unless-stopped
+    command:
+      - "http"
+      - "--url=https://wriggly-nurture-dish.ngrok-free.dev"
+      - "web_ui:8501"
+    environment:
+      - NGROK_AUTHTOKEN=3LQKNA8DvVREuMfMJ4x8EXqCGMI_46Vc1M7LwotPKDTaK9QZK
+    depends_on:
+      - web_ui
+    networks:
+      - tiger_network
+
+  # ============================================================
+  # MODEL 1: ResNet18 - Lightweight classification backbone (Warm CPU)
   # ============================================================
   resnet_api:
+    image: docker_app-resnet_api:latest
     build: ./resnet_api
     container_name: tiger_resnet
     volumes:
       - ./weights:/weights:ro
+      - ./resnet_api/app.py:/app/app.py:ro
     networks:
       - tiger_network
 
   # ============================================================
-  # MODEL 2: VGG11 - Deep classification network
+  # MODEL 2: VGG11 - Deep classification network (Warm CPU)
   # ============================================================
   vgg_api:
+    image: docker_app-vgg_api:latest
     build: ./vgg_api
     container_name: tiger_vgg
     volumes:
       - ./weights:/weights:ro
+      - ./vgg_api/app.py:/app/app.py:ro
     networks:
       - tiger_network
 
   # ============================================================
-  # MODEL 3: GoogLeNet - Inception-based classifier
+  # MODEL 3: GoogLeNet - Inception-based classifier (Warm CPU)
   # ============================================================
   googlenet_api:
+    image: docker_app-googlenet_api:latest
     build: ./googlenet_api
     container_name: tiger_googlenet
     volumes:
       - ./weights:/weights:ro
+      - ./googlenet_api/app.py:/app/app.py:ro
     networks:
       - tiger_network
 
   # ============================================================
-  # MODEL 4: YOLOv8 Nano - Real-time object detector
+  # MODEL 4: YOLOv8 Nano - Real-time object detector (NVIDIA GPU)
   # ============================================================
   yolo_api:
+    image: docker_app-yolo_api:latest
     build: ./yolo_api
     container_name: tiger_yolo
     volumes:
       - ./weights:/weights:ro
+      - ./yolo_api/app.py:/app/app.py:ro
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
     networks:
       - tiger_network
 
   # ============================================================
-  # MODEL 5: MegaDetector v5 - Wildlife detection specialist
+  # MODEL 5: MegaDetector v5 - Wildlife detection specialist (NVIDIA GPU)
   # ============================================================
   megadetector_api:
+    image: docker_app-megadetector_api:latest
     build: ./megadetector_api
     container_name: tiger_megadetector
+    volumes:
+      - ./megadetector_api/app.py:/app/app.py:ro
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
     networks:
       - tiger_network
 
   # ============================================================
-  # MODEL 6: SpeciesNet - Species classification model
+  # MODEL 6: SpeciesNet - Species classification model (Warm CPU)
   # ============================================================
   speciesnet_api:
+    image: docker_app-speciesnet_api:latest
     build: ./speciesnet_api
     container_name: tiger_speciesnet
+    volumes:
+      - ./weights:/weights:ro
+      - ./speciesnet_api/app.py:/app/app.py:ro
     networks:
       - tiger_network
 

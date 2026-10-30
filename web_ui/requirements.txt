@@ -1,5 +1,6 @@
-streamlit
-requests
-pandas
-Pillow
-altair
+fastapi
+uvicorn[standard]
+httpx
+python-multipart
+jinja2
+aiofiles

@@ -1,243 +1,166 @@
+"""
+Tiger Surveillance Dashboard — FastAPI Backend
+================================================
+Serves the live surveillance UI and proxies camera frames
+to all 6 model APIs concurrently.
+
+Password-protected with HTTP Basic Auth (admin / tiger2026).
+"""
+
+import asyncio
 import io
+import os
+import secrets
 import time
-import requests
-import pandas as pd
-from PIL import Image
-import streamlit as st
-import altair as alt
+import traceback
+from pathlib import Path
+from typing import Any, Dict, List
 
-# Page Configuration
-st.set_page_config(
-    page_title="Tiger Detection Model Benchmarking",
-    page_icon="🐅",
-    layout="wide"
-)
+import httpx
+from fastapi import Depends, FastAPI, File, HTTPException, Request, UploadFile, status
+from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.security import HTTPBasic, HTTPBasicCredentials
+from fastapi.staticfiles import StaticFiles
+from fastapi.templating import Jinja2Templates
 
-# Header Section
-st.title("🐅 Tiger Detection Model Benchmarking")
-st.markdown(
-    "Upload a camera trap or wildlife image to benchmark and compare inference performance, "
-    "accuracy, and memory utilization across multiple deep learning architectures."
-)
+# ---------------------------------------------------------------------------
+# Configuration
+# ---------------------------------------------------------------------------
+AUTH_USERNAME = os.getenv("AUTH_USERNAME", "admin")
+AUTH_PASSWORD = os.getenv("AUTH_PASSWORD", "tiger2026")
 
-# List of model API endpoints
-MODEL_ENDPOINTS = [
-    {"name": "ResNet-18", "url": "http://resnet_api:8000/predict", "type": "Classifier"},
-    {"name": "VGG-11", "url": "http://vgg_api:8000/predict", "type": "Classifier"},
-    {"name": "GoogLeNet", "url": "http://googlenet_api:8000/predict", "type": "Classifier"},
-    {"name": "YOLOv8", "url": "http://yolo_api:8000/predict", "type": "Detector"},
-    {"name": "MegaDetector", "url": "http://megadetector_api:8000/predict", "type": "Wildlife Detector"},
-    {"name": "SpeciesNet", "url": "http://speciesnet_api:8000/predict", "type": "Species Classifier"},
+MODEL_ENDPOINTS: List[Dict[str, str]] = [
+    {"name": "YOLOv8",       "url": "http://yolo_api:8000/predict",         "type": "Detector"},
+    {"name": "MegaDetector",  "url": "http://megadetector_api:8000/predict", "type": "Wildlife Detector"},
+    {"name": "ResNet-18",     "url": "http://resnet_api:8000/predict",       "type": "Classifier"},
+    {"name": "GoogLeNet",     "url": "http://googlenet_api:8000/predict",    "type": "Classifier"},
+    {"name": "VGG-11",        "url": "http://vgg_api:8000/predict",          "type": "Classifier"},
+    {"name": "SpeciesNet",    "url": "http://speciesnet_api:8000/predict",   "type": "Species Classifier"},
 ]
 
-# Sidebar Configuration
-with st.sidebar:
-    st.header("⚙️ Configuration")
-    st.markdown("### Benchmark Models")
-    for endpoint in MODEL_ENDPOINTS:
-        st.markdown(f"- **{endpoint['name']}** ({endpoint['type']})")
-    
-    st.divider()
-    timeout_sec = st.slider("API Timeout (seconds)", min_value=5, max_value=60, value=30, step=5)
-    st.info("Ensure all model containers are running on the Docker bridge network.")
+HTTPX_TIMEOUT = 30.0  # seconds per model request
 
-# File Uploader
-uploaded_file = st.file_uploader(
-    "Choose an image for tiger detection...",
-    type=["jpg", "jpeg", "png"]
-)
+# ---------------------------------------------------------------------------
+# App setup
+# ---------------------------------------------------------------------------
+app = FastAPI(title="Tiger Surveillance Dashboard", version="2.0.0")
 
-if uploaded_file is not None:
-    col1, col2 = st.columns([1, 1])
+BASE_DIR = Path(__file__).resolve().parent
+app.mount("/static", StaticFiles(directory=str(BASE_DIR / "static")), name="static")
+templates = Jinja2Templates(directory=str(BASE_DIR / "templates"))
 
-    with col1:
-        st.subheader("📷 Uploaded Image")
+security = HTTPBasic()
+
+
+# ---------------------------------------------------------------------------
+# Exception handler for clear debugging
+# ---------------------------------------------------------------------------
+@app.exception_handler(Exception)
+async def global_exception_handler(request: Request, exc: Exception):
+    error_trace = traceback.format_exc()
+    print(f"[ERROR] Unhandled exception on {request.method} {request.url.path}:\n{error_trace}")
+    return HTMLResponse(
+        content=f"<h2>Internal Server Error</h2><p>{str(exc)}</p><pre>{error_trace}</pre>",
+        status_code=500
+    )
+
+
+# ---------------------------------------------------------------------------
+# Auth helper
+# ---------------------------------------------------------------------------
+def verify_credentials(credentials: HTTPBasicCredentials = Depends(security)):
+    correct_username = secrets.compare_digest(credentials.username, AUTH_USERNAME)
+    correct_password = secrets.compare_digest(credentials.password, AUTH_PASSWORD)
+    if not (correct_username and correct_password):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid credentials",
+            headers={"WWW-Authenticate": "Basic"},
+        )
+    return credentials.username
+
+
+# ---------------------------------------------------------------------------
+# Routes
+# ---------------------------------------------------------------------------
+@app.get("/", response_class=HTMLResponse)
+async def dashboard(request: Request, username: str = Depends(verify_credentials)):
+    """Serve the main surveillance dashboard."""
+    return templates.TemplateResponse(request=request, name="index.html", context={"request": request})
+
+
+@app.get("/api/health")
+async def api_health(username: str = Depends(verify_credentials)):
+    """Quick health check."""
+    return {"status": "ok", "models": len(MODEL_ENDPOINTS)}
+
+
+@app.post("/api/predict-all")
+async def predict_all(
+    file: UploadFile = File(...),
+    username: str = Depends(verify_credentials),
+):
+    """
+    Receive a single camera frame, fan it out to all 6 model APIs
+    concurrently, and return the combined results.
+    """
+    image_bytes = await file.read()
+    if not image_bytes:
+        raise HTTPException(status_code=400, detail="Empty file received.")
+
+    overall_start = time.perf_counter()
+
+    async def query_model(client: httpx.AsyncClient, endpoint: Dict[str, str]) -> Dict[str, Any]:
+        """Send the frame to one model and return a normalised result dict."""
         try:
-            image_bytes = uploaded_file.getvalue()
-            image = Image.open(io.BytesIO(image_bytes))
-            st.image(image, caption=f"{uploaded_file.name} ({image.size[0]}x{image.size[1]})", use_container_width=True)
-        except Exception as e:
-            st.error(f"Failed to load image: {e}")
-
-    with col2:
-        st.subheader("🚀 Benchmarking Control")
-        st.write("Click below to run sequential inference across all 6 model APIs.")
-        run_benchmark = st.button("▶️ Run All Models", type="primary", use_container_width=True)
-
-    if run_benchmark:
-        st.divider()
-        st.subheader("📊 Benchmark Results")
-
-        results = []
-        progress_bar = st.progress(0)
-        status_text = st.empty()
-
-        for idx, endpoint in enumerate(MODEL_ENDPOINTS):
-            model_name = endpoint["name"]
-            url = endpoint["url"]
-            status_text.text(f"Running inference on {model_name} ({idx+1}/{len(MODEL_ENDPOINTS)})...")
-
-            with st.spinner(f"Processing with {model_name}..."):
-                try:
-                    files = {
-                        "file": (uploaded_file.name, image_bytes, uploaded_file.type or "image/jpeg")
-                    }
-                    response = requests.post(url, files=files, timeout=timeout_sec)
-
-                    if response.status_code == 200:
-                        data = response.json()
-                        has_tiger = data.get("has_tiger", False)
-                        confidence = float(data.get("confidence", 0.0))
-                        inference_time = float(data.get("inference_time_ms", 0.0))
-                        memory_used = float(data.get("memory_used_mb", 0.0))
-                        
-                        # Determine human-readable prediction status
-                        prediction_status = "Tiger Detected" if has_tiger else "No Tiger"
-                        
-                        results.append({
-                            "Model": model_name,
-                            "Prediction": prediction_status,
-                            "Confidence(%)": round(confidence, 2),
-                            "Inference Time(ms)": round(inference_time, 2),
-                            "Memory Used(MB)": round(memory_used, 2),
-                            "Status": "Success",
-                            "Raw_Prediction": data.get("prediction", "")
-                        })
-                    else:
-                        st.error(f"❌ {model_name} API returned HTTP {response.status_code}: {response.text}")
-                        results.append({
-                            "Model": model_name,
-                            "Prediction": "Error",
-                            "Confidence(%)": 0.0,
-                            "Inference Time(ms)": 0.0,
-                            "Memory Used(MB)": 0.0,
-                            "Status": f"HTTP {response.status_code}",
-                            "Raw_Prediction": "API Error"
-                        })
-
-                except requests.exceptions.RequestException as req_err:
-                    st.error(f"❌ Failed to connect to {model_name} ({url}): {str(req_err)}")
-                    results.append({
-                        "Model": model_name,
-                        "Prediction": "Error",
-                        "Confidence(%)": 0.0,
-                        "Inference Time(ms)": 0.0,
-                        "Memory Used(MB)": 0.0,
-                        "Status": "Connection Failed",
-                        "Raw_Prediction": "Network Error"
-                    })
-                except Exception as ex:
-                    st.error(f"❌ Unexpected error for {model_name}: {str(ex)}")
-                    results.append({
-                        "Model": model_name,
-                        "Prediction": "Error",
-                        "Confidence(%)": 0.0,
-                        "Inference Time(ms)": 0.0,
-                        "Memory Used(MB)": 0.0,
-                        "Status": "Exception",
-                        "Raw_Prediction": "Internal Error"
-                    })
-
-            progress_bar.progress((idx + 1) / len(MODEL_ENDPOINTS))
-
-        status_text.text("✅ Benchmark completed across all models!")
-        time.sleep(0.5)
-
-        if results:
-            df = pd.DataFrame(results)
-
-            # Display high-level summary KPI metrics
-            successful_runs = df[df["Status"] == "Success"]
-            m1, m2, m3, m4 = st.columns(4)
-            with m1:
-                st.metric("Total Models Evaluated", len(df))
-            with m2:
-                tiger_count = len(df[df["Prediction"] == "Tiger Detected"])
-                st.metric("Tigers Detected", f"{tiger_count} / {len(df)}")
-            with m3:
-                avg_time = successful_runs["Inference Time(ms)"].mean() if not successful_runs.empty else 0.0
-                st.metric("Avg Inference Time", f"{avg_time:.2f} ms")
-            with m4:
-                fastest_model = successful_runs.sort_values(by="Inference Time(ms)").iloc[0]["Model"] if not successful_runs.empty else "N/A"
-                st.metric("Fastest Model", fastest_model)
-
-            st.write("")
-
-            # Define table columns
-            display_cols = ["Model", "Prediction", "Confidence(%)", "Inference Time(ms)", "Memory Used(MB)"]
-            display_df = df[display_cols]
-
-            # Style function for color-coding predictions
-            def highlight_prediction_cells(val):
-                if val == "Tiger Detected":
-                    return "background-color: #28a745; color: white; font-weight: bold;"
-                elif val == "No Tiger":
-                    return "background-color: #dc3545; color: white; font-weight: bold;"
-                elif val == "Error":
-                    return "background-color: #ffc107; color: black; font-weight: bold;"
-                return ""
-
-            styled_table = (
-                display_df.style
-                .map(highlight_prediction_cells, subset=["Prediction"])
-                .format({
-                    "Confidence(%)": "{:.2f}%",
-                    "Inference Time(ms)": "{:.2f}",
-                    "Memory Used(MB)": "{:.2f}"
-                })
+            resp = await client.post(
+                endpoint["url"],
+                files={"file": ("frame.jpg", io.BytesIO(image_bytes), "image/jpeg")},
+                timeout=HTTPX_TIMEOUT,
             )
+            if resp.status_code == 200:
+                data = resp.json()
+                return {
+                    "model": endpoint["name"],
+                    "type": endpoint["type"],
+                    "has_tiger": data.get("has_tiger", False),
+                    "confidence": data.get("confidence", data.get("confidence_percentage", 0)),
+                    "prediction": data.get("prediction", "unknown"),
+                    "inference_time_ms": data.get("inference_time_ms", 0),
+                    "memory_used_mb": data.get("memory_used_mb", 0),
+                    "error": None,
+                }
+            else:
+                return {
+                    "model": endpoint["name"],
+                    "type": endpoint["type"],
+                    "has_tiger": False,
+                    "confidence": 0,
+                    "prediction": "error",
+                    "inference_time_ms": 0,
+                    "memory_used_mb": 0,
+                    "error": f"HTTP {resp.status_code}",
+                }
+        except Exception as exc:
+            return {
+                "model": endpoint["name"],
+                "type": endpoint["type"],
+                "has_tiger": False,
+                "confidence": 0,
+                "prediction": "error",
+                "inference_time_ms": 0,
+                "memory_used_mb": 0,
+                "error": str(exc)[:120],
+            }
 
-            st.markdown("### 📋 Model Comparison Table")
-            st.dataframe(
-                styled_table,
-                use_container_width=True,
-                hide_index=True
-            )
+    # Fire all 6 requests concurrently
+    async with httpx.AsyncClient() as client:
+        tasks = [query_model(client, ep) for ep in MODEL_ENDPOINTS]
+        results = await asyncio.gather(*tasks)
 
-            # Charts section
-            st.divider()
-            c1, c2 = st.columns(2)
+    overall_ms = round((time.perf_counter() - overall_start) * 1000, 2)
 
-            with c1:
-                st.markdown("### ⚡ Inference Time Comparison (ms)")
-                valid_df = df[df["Inference Time(ms)"] > 0]
-                if not valid_df.empty:
-                    chart_time = (
-                        alt.Chart(valid_df)
-                        .mark_bar(cornerRadiusTopLeft=6, cornerRadiusTopRight=6)
-                        .encode(
-                            x=alt.X("Model:N", sort=None, title="Model Architecture"),
-                            y=alt.Y("Inference Time(ms):Q", title="Inference Time (ms)"),
-                            color=alt.Color(
-                                "Prediction:N",
-                                scale=alt.Scale(
-                                    domain=["Tiger Detected", "No Tiger", "Error"],
-                                    range=["#28a745", "#dc3545", "#ffc107"]
-                                ),
-                                title="Prediction"
-                            ),
-                            tooltip=["Model", "Prediction", "Inference Time(ms)", "Confidence(%)"]
-                        )
-                        .properties(height=350)
-                    )
-                    st.altair_chart(chart_time, use_container_width=True)
-                else:
-                    st.info("No inference timing data available to display.")
-
-            with c2:
-                st.markdown("### 💾 Peak Memory Usage Comparison (MB)")
-                valid_mem_df = df[df["Memory Used(MB)"] > 0]
-                if not valid_mem_df.empty:
-                    chart_mem = (
-                        alt.Chart(valid_mem_df)
-                        .mark_bar(cornerRadiusTopLeft=6, cornerRadiusTopRight=6, color="#4b6cb7")
-                        .encode(
-                            x=alt.X("Model:N", sort=None, title="Model Architecture"),
-                            y=alt.Y("Memory Used(MB):Q", title="Memory Used (MB)"),
-                            tooltip=["Model", "Memory Used(MB)", "Inference Time(ms)"]
-                        )
-                        .properties(height=350)
-                    )
-                    st.altair_chart(chart_mem, use_container_width=True)
-                else:
-                    st.info("No memory usage data available to display.")
+    return JSONResponse(content={
+        "results": results,
+        "total_time_ms": overall_ms,
+    })
