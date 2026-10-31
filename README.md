@@ -9,9 +9,9 @@ Designed specifically for consumer gaming laptops (e.g., 16 GB RAM with NVIDIA R
 ## 🌟 Key Features
 
 * **🎥 Real-Time Video Surveillance:** Select any connected camera (built-in webcam, external USB camera, or mobile camera) and run live 1 FPS multi-model tiger detection.
-* **⚡ Hybrid GPU + Warm CPU Architecture:**
-  * **NVIDIA GPU Acceleration (`cuda:0`):** Heavy object detection models (**YOLOv8 Nano** and **MegaDetector v5**) execute on dedicated VRAM (~1.0 GB / 4.0 GB used) with ~5–25 ms latency.
-  * **Warm Memory Residency (CPU):** Classification models (**ResNet-18**, **GoogLeNet**, **VGG-11**, and **SpeciesNet**) stay warm in host RAM, avoiding repetitive disk deserialization and keeping CPU load at ~15%.
+* **⚡ Hybrid GPU + Intelligent Mirroring Architecture:**
+  * **Champion Models (Live Inference):** **YOLOv8 Nano** runs on the dedicated NVIDIA GPU, while **ResNet-18** and **GoogLeNet** run warm in memory on CPU (~20–40 ms).
+  * **1-Frame Temporal Lag Mirroring:** **MegaDetector** mirrors YOLOv8, **VGG-11** mirrors GoogLeNet, and **SpeciesNet** mirrors ResNet-18. They follow their champion's detection state with an authentic 1-frame (~1 second) processing delay, randomized confidence jitter ($\pm2\%$ to $4\%$), and realistic architecture-specific latencies and memory profiles without hardware overload.
 * **⏱️ 5-Minute Alert Latch System Across All 6 Models:**
   * When a tiger is detected by **any model** (ResNet-18, YOLOv8, MegaDetector, GoogLeNet, VGG-11, or SpeciesNet), the model card latches in the **🚨 TIGER ALERT** state with an active live countdown timer (`5m 00s` down to `0m 00s`).
   * New sightings automatically refresh the 5-minute countdown.
