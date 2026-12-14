@@ -25,6 +25,8 @@ def get_model():
     if cached_model is None:
         if not os.path.exists(WEIGHTS_PATH):
             raise FileNotFoundError(f"Model weights not found at path: {WEIGHTS_PATH}")
+        if os.path.getsize(WEIGHTS_PATH) < 1024:
+            raise ValueError(f"Weights file {WEIGHTS_PATH} is too small (likely an unpulled Git LFS pointer). Run 'git lfs install && git lfs pull'.")
         print(f"[YOLOv8] Loading model into memory on device '{DEVICE}' (Warm Load)...")
         cached_model = YOLO(WEIGHTS_PATH)
         print(f"[YOLOv8] Model loaded and ready on {DEVICE}.")

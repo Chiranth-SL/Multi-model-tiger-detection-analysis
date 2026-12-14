@@ -79,6 +79,7 @@ body {
 }
 
 .control-group select,
+.control-group input[type="text"],
 .control-group input[type="range"] {
     background: var(--bg-primary);
     border: 1px solid var(--border-default);
@@ -89,7 +90,12 @@ body {
     outline: none;
 }
 
-.control-group select:focus {
+.control-group input[type="text"] {
+    width: 210px;
+}
+
+.control-group select:focus,
+.control-group input[type="text"]:focus {
     border-color: var(--accent-blue);
 }
 
@@ -155,6 +161,20 @@ input[type="range"]::-webkit-slider-thumb {
 .btn-mute.active {
     color: var(--accent-amber);
     border-color: var(--accent-amber);
+}
+
+.btn-test {
+    background: var(--bg-primary);
+    color: var(--accent-blue);
+    border: 1px solid var(--accent-blue);
+    padding: 6px 12px;
+}
+.btn-test:hover {
+    background: rgba(59, 130, 246, 0.15);
+}
+.btn-test:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
 }
 
 /* ---- Alert Banner ---- */

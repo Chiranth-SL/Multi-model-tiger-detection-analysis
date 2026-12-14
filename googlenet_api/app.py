@@ -28,10 +28,11 @@ transform = transforms.Compose([
 
 
 def get_weights_path() -> str:
-    if os.path.exists(WEIGHTS_PATH):
-        return WEIGHTS_PATH
-    if os.path.exists(LOCAL_WEIGHTS_PATH):
-        return LOCAL_WEIGHTS_PATH
+    for path in (WEIGHTS_PATH, LOCAL_WEIGHTS_PATH):
+        if os.path.exists(path):
+            if os.path.getsize(path) < 1024:
+                raise ValueError(f"Weights file {path} is too small (likely an unpulled Git LFS pointer). Run 'git lfs install && git lfs pull'.")
+            return path
     raise FileNotFoundError(f"Weights file not found at {WEIGHTS_PATH} or {LOCAL_WEIGHTS_PATH}")
 
 

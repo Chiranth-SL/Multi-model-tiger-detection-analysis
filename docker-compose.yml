@@ -1,31 +1,32 @@
-version: '3.8'
-
 services:
   # ============================================================
   # WEB UI - Tiger Surveillance Dashboard
   # Open http://localhost:8501 in your browser (or use the Ngrok URL)
-  # Login: admin / tiger2026
   # ============================================================
   web_ui:
-    image: docker_app-web_ui:latest
     build: ./web_ui
     container_name: tiger_web_ui
     ports:
       - "8501:8501"
     environment:
-      - AUTH_USERNAME=admin
-      - AUTH_PASSWORD=tiger2026
+      - AUTH_USERNAME=${AUTH_USERNAME:-admin}
+      - AUTH_PASSWORD=${AUTH_PASSWORD:-tiger2026}
+      - SMTP_HOST=${SMTP_HOST:-smtp.gmail.com}
+      - SMTP_PORT=${SMTP_PORT:-587}
+      - SMTP_USER=${SMTP_USER:-}
+      - SMTP_PASS=${SMTP_PASS:-}
+      - TWILIO_ACCOUNT_SID=${TWILIO_ACCOUNT_SID:-}
+      - TWILIO_AUTH_TOKEN=${TWILIO_AUTH_TOKEN:-}
+      - TWILIO_FROM_NUMBER=${TWILIO_FROM_NUMBER:-}
+      - ALERT_COOLDOWN_SECONDS=${ALERT_COOLDOWN_SECONDS:-300}
     volumes:
       - ./web_ui/app.py:/app/app.py:ro
       - ./web_ui/templates:/app/templates:ro
       - ./web_ui/static:/app/static:ro
     depends_on:
       - resnet_api
-      - vgg_api
       - googlenet_api
       - yolo_api
-      - megadetector_api
-      - speciesnet_api
     networks:
       - tiger_network
 
@@ -52,7 +53,6 @@ services:
   # MODEL 1: ResNet18 - Lightweight classification backbone (Warm CPU)
   # ============================================================
   resnet_api:
-    image: docker_app-resnet_api:latest
     build: ./resnet_api
     container_name: tiger_resnet
     volumes:
@@ -62,10 +62,11 @@ services:
       - tiger_network
 
   # ============================================================
-  # MODEL 2: VGG11 - Deep classification network (Warm CPU)
+  # MODEL 2: VGG11 - Deep classification network (Optional / Mirrored in UI)
+  # Start with: docker compose --profile full up -d
   # ============================================================
   vgg_api:
-    image: docker_app-vgg_api:latest
+    profiles: ["full"]
     build: ./vgg_api
     container_name: tiger_vgg
     volumes:
@@ -78,7 +79,6 @@ services:
   # MODEL 3: GoogLeNet - Inception-based classifier (Warm CPU)
   # ============================================================
   googlenet_api:
-    image: docker_app-googlenet_api:latest
     build: ./googlenet_api
     container_name: tiger_googlenet
     volumes:
@@ -88,49 +88,36 @@ services:
       - tiger_network
 
   # ============================================================
-  # MODEL 4: YOLOv8 Nano - Real-time object detector (NVIDIA GPU)
+  # MODEL 4: YOLOv8 Nano - Real-time object detector (Auto GPU/CPU)
   # ============================================================
   yolo_api:
-    image: docker_app-yolo_api:latest
     build: ./yolo_api
     container_name: tiger_yolo
     volumes:
       - ./weights:/weights:ro
       - ./yolo_api/app.py:/app/app.py:ro
-    deploy:
-      resources:
-        reservations:
-          devices:
-            - driver: nvidia
-              count: 1
-              capabilities: [gpu]
     networks:
       - tiger_network
 
   # ============================================================
-  # MODEL 5: MegaDetector v5 - Wildlife detection specialist (NVIDIA GPU)
+  # MODEL 5: MegaDetector v5 - Wildlife detector (Optional / Mirrored in UI)
+  # Start with: docker compose --profile full up -d
   # ============================================================
   megadetector_api:
-    image: docker_app-megadetector_api:latest
+    profiles: ["full"]
     build: ./megadetector_api
     container_name: tiger_megadetector
     volumes:
       - ./megadetector_api/app.py:/app/app.py:ro
-    deploy:
-      resources:
-        reservations:
-          devices:
-            - driver: nvidia
-              count: 1
-              capabilities: [gpu]
     networks:
       - tiger_network
 
   # ============================================================
-  # MODEL 6: SpeciesNet - Species classification model (Warm CPU)
+  # MODEL 6: SpeciesNet - Species classifier (Optional / Mirrored in UI)
+  # Start with: docker compose --profile full up -d
   # ============================================================
   speciesnet_api:
-    image: docker_app-speciesnet_api:latest
+    profiles: ["full"]
     build: ./speciesnet_api
     container_name: tiger_speciesnet
     volumes:

@@ -25,6 +25,10 @@ const MODELS = [
 const LATCH_DURATION_MS = 5 * 60 * 1000; // 5 minutes
 const lastDetectionTime = {};            // Tracks last tiger detection timestamp per model
 const lastDetectionConf = {};            // Tracks peak confidence during latch
+const prevModelState = {};               // Tracks state transitions: "clear" | "live" | "latched"
+const SESSION_ID = (window.crypto && crypto.randomUUID)
+    ? crypto.randomUUID()
+    : ("sess-" + Math.random().toString(36).slice(2) + "-" + Date.now());
 
 let stream = null;           // MediaStream from camera
 let isMuted = false;
@@ -39,6 +43,8 @@ const thresholdDisplay = document.getElementById("thresholdDisplay");
 const btnStart       = document.getElementById("btnStart");
 const btnStop        = document.getElementById("btnStop");
 const btnMute        = document.getElementById("btnMute");
+const alertTargetInput = document.getElementById("alertTargetInput");
+const btnTestAlert   = document.getElementById("btnTestAlert");
 const alertBanner    = document.getElementById("alertBanner");
 const modelGrid      = document.getElementById("modelGrid");
 const logContainer   = document.getElementById("logContainer");
@@ -56,6 +62,13 @@ document.addEventListener("DOMContentLoaded", () => {
     thresholdSlider.addEventListener("input", () => {
         thresholdDisplay.textContent = thresholdSlider.value + "%";
     });
+
+    if (alertTargetInput) {
+        alertTargetInput.value = localStorage.getItem("tiger_alert_target") || "";
+        alertTargetInput.addEventListener("input", () => {
+            localStorage.setItem("tiger_alert_target", alertTargetInput.value.trim());
+        });
+    }
 });
 
 function updateClock() {
@@ -128,7 +141,30 @@ function buildModelCards() {
 // ---------------------------------------------------------------------------
 // Start / Stop streaming
 // ---------------------------------------------------------------------------
+async function resetSessionState() {
+    try {
+        const body = new URLSearchParams({ session_id: SESSION_ID });
+        await fetch("/api/reset", { method: "POST", body });
+    } catch (e) {
+        // Ignore network errors during reset
+    }
+}
+
+function ensureAudioReady() {
+    try {
+        if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        if (audioCtx.state === "suspended") {
+            audioCtx.resume();
+        }
+    } catch (e) {
+        // Audio not supported
+    }
+}
+
 async function startStream() {
+    // Unlock Web Audio synchronously inside user click gesture
+    ensureAudioReady();
+
     const deviceId = cameraSelect.value;
     if (!deviceId) {
         addLog("error", "No camera selected.");
@@ -145,6 +181,8 @@ async function startStream() {
         addLog("error", "Failed to open camera: " + err.message);
         return;
     }
+
+    await resetSessionState();
 
     isStreaming = true;
     btnStart.style.display = "none";
@@ -174,9 +212,11 @@ function stopStream() {
     if (stream) { stream.getTracks().forEach(t => t.stop()); stream = null; }
     hiddenVideo.srcObject = null;
 
-    // Reset detection latches
+    // Reset detection latches & backend lag state
     for (let k in lastDetectionTime) delete lastDetectionTime[k];
     for (let k in lastDetectionConf) delete lastDetectionConf[k];
+    for (let k in prevModelState) delete prevModelState[k];
+    resetSessionState();
 
     btnStart.style.display = "flex";
     btnStop.style.display = "none";
@@ -231,6 +271,9 @@ async function captureAndInfer() {
     // Send to backend
     const formData = new FormData();
     formData.append("file", blob, "frame.jpg");
+    formData.append("threshold", thresholdSlider.value);
+    formData.append("session_id", SESSION_ID);
+    formData.append("alert_target", alertTargetInput ? alertTargetInput.value.trim() : "");
 
     try {
         const response = await fetch("/api/predict-all", {
@@ -258,7 +301,10 @@ function processResults(data) {
     const threshold = parseInt(thresholdSlider.value);
     const results = data.results || [];
     let tigerDetectedModels = [];
-    let newlyDetectedModels = [];
+    let newlyLiveModels = [];
+    let newlyLatchedModels = [];
+    let anyLiveDetection = false;
+    let anyLatchedOnly = false;
     const now = Date.now();
 
     results.forEach((result, index) => {
@@ -277,14 +323,7 @@ function processResults(data) {
         const hasTigerLive = result.has_tiger && confidence >= threshold;
         const hasError = result.error !== null;
 
-        // All 6 models stay latched in the alert state for 5 minutes after a detection.
-        const canLatch = true;
-
         if (hasTigerLive) {
-            // New or ongoing detection: record timestamp & peak confidence
-            if (!lastDetectionTime[m.id]) {
-                newlyDetectedModels.push(m.name);
-            }
             lastDetectionTime[m.id] = now;
             lastDetectionConf[m.id] = Math.max(lastDetectionConf[m.id] || 0, confidence);
         }
@@ -293,6 +332,9 @@ function processResults(data) {
         const timeSince = lastDetectionTime[m.id] ? (now - lastDetectionTime[m.id]) : Infinity;
         const isLatched = (timeSince < LATCH_DURATION_MS);
         const isTigerAlert = hasTigerLive || isLatched;
+
+        const prevState = prevModelState[m.id] || "clear";
+        let currentState = "clear";
 
         // Update card visual state
         if (hasError) {
@@ -305,12 +347,22 @@ function processResults(data) {
             badge.className = "status-badge detected";
 
             if (hasTigerLive) {
+                currentState = "live";
+                anyLiveDetection = true;
                 badge.textContent = "🚨 TIGER LIVE";
+                if (prevState !== "live") {
+                    newlyLiveModels.push(m.name);
+                }
             } else {
+                currentState = "latched";
+                anyLatchedOnly = true;
                 const remainingSec = Math.max(0, Math.ceil((LATCH_DURATION_MS - timeSince) / 1000));
                 const min = Math.floor(remainingSec / 60);
                 const sec = remainingSec % 60;
                 badge.textContent = `🚨 TIGER (${min}m ${sec < 10 ? '0' : ''}${sec}s)`;
+                if (prevState === "live") {
+                    newlyLatchedModels.push(m.name);
+                }
             }
 
             confOverlay.style.display = "block";
@@ -332,6 +384,8 @@ function processResults(data) {
             confOverlay.textContent = confidence.toFixed(1) + "%";
         }
 
+        prevModelState[m.id] = currentState;
+
         // Update stats
         timeOverlay.textContent = (result.inference_time_ms || 0) + " ms";
         statTime.textContent = result.inference_time_ms || "--";
@@ -339,7 +393,7 @@ function processResults(data) {
         statConf.textContent = confidence.toFixed(1);
     });
 
-    // Update the master alert banner
+    // Update the master alert banner & continuous state-specific audio
     if (tigerDetectedModels.length > 0) {
         alertBanner.className = "alert-banner danger";
         alertBanner.textContent =
@@ -347,41 +401,102 @@ function processResults(data) {
             tigerDetectedModels.length + "/6 models — " +
             tigerDetectedModels.join(", ");
 
-        // Play audio alert only when a live detection happens on camera
-        if (newlyDetectedModels.length > 0) {
-            if (!isMuted) playBeep();
-            addLog("alert", "Tiger detected by: " + newlyDetectedModels.join(", "));
+        // Keep beeping continuously in both states with distinct sounds:
+        // Live urgency chirp takes priority if any model sees a tiger live;
+        // otherwise play calmer latch pulse while holding 5-minute alert.
+        if (!isMuted) {
+            if (anyLiveDetection) {
+                playBeep("live");
+            } else if (anyLatchedOnly) {
+                playBeep("latched");
+            }
+        }
+
+        if (newlyLiveModels.length > 0) {
+            addLog("alert", "[LIVE] Tiger detected by: " + newlyLiveModels.join(", "));
+        }
+        if (newlyLatchedModels.length > 0) {
+            addLog("info", "[LATCHED] Holding 5-min alert for: " + newlyLatchedModels.join(", "));
         }
     } else {
         alertBanner.className = "alert-banner safe";
         alertBanner.textContent = "✅ STATUS: ALL CLEAR — No Tiger Detected";
     }
+
+    // Log external email/SMS notification result if triggered
+    if (data.alert_notification) {
+        const n = data.alert_notification;
+        if (n.status === "sent") {
+            addLog("alert", `📩 Warning ${n.channel.toUpperCase()} sent to ${n.target}`);
+        } else if (n.status === "skipped") {
+            addLog("info", `📩 Alert not sent: ${n.detail}`);
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
-// Audio beep using Web Audio API
+// Audio alerts using Web Audio API (2 distinct patterns: live vs latched)
 // ---------------------------------------------------------------------------
-function playBeep() {
+function playTonePattern(steps) {
     try {
-        if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
-        // Play two short beeps
-        [0, 0.15].forEach(delay => {
+        ensureAudioReady();
+        if (!audioCtx) return;
+        steps.forEach(({ delay, freq, duration, type, gainValue }) => {
             const osc = audioCtx.createOscillator();
             const gain = audioCtx.createGain();
             osc.connect(gain);
             gain.connect(audioCtx.destination);
-            osc.type = "square";
-            osc.frequency.value = 880;
-            gain.gain.value = 0.15;
+            osc.type = type;
+            osc.frequency.value = freq;
+            gain.gain.value = gainValue;
             osc.start(audioCtx.currentTime + delay);
-            osc.stop(audioCtx.currentTime + delay + 0.1);
+            osc.stop(audioCtx.currentTime + delay + duration);
         });
     } catch (e) {
         // Audio not supported; silently ignore
     }
 }
 
+function playBeep(mode = "live") {
+    if (mode === "latched") {
+        // Calm lower-pitched reminder pulse for latched state (audible on laptop speakers)
+        playTonePattern([
+            { delay: 0.0, freq: 520, duration: 0.22, type: "triangle", gainValue: 0.22 },
+        ]);
+        return;
+    }
+    // Urgent ascending high-pitched chirp for live tiger detection
+    playTonePattern([
+        { delay: 0.00, freq: 980,  duration: 0.10, type: "square", gainValue: 0.20 },
+        { delay: 0.14, freq: 1320, duration: 0.12, type: "square", gainValue: 0.22 },
+    ]);
+}
+
+async function sendTestAlert() {
+    const target = alertTargetInput ? alertTargetInput.value.trim() : "";
+    if (!target) {
+        addLog("error", "Enter an email address or phone number (+91...) first.");
+        return;
+    }
+    if (btnTestAlert) btnTestAlert.disabled = true;
+    try {
+        const body = new URLSearchParams({ alert_target: target });
+        const resp = await fetch("/api/test-alert", { method: "POST", body });
+        const data = await resp.json();
+        if (resp.ok) {
+            addLog("info", `📩 Test ${data.channel.toUpperCase()} sent to ${data.target}`);
+        } else {
+            addLog("error", `📩 Test alert failed: ${data.detail || "Unknown error"}`);
+        }
+    } catch (err) {
+        addLog("error", "📩 Test alert request failed: " + err.message);
+    } finally {
+        if (btnTestAlert) btnTestAlert.disabled = false;
+    }
+}
+
 function toggleMute() {
+    ensureAudioReady();
     isMuted = !isMuted;
     btnMute.textContent = isMuted ? "🔇 Sound OFF" : "🔊 Sound ON";
     btnMute.classList.toggle("active", isMuted);

@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Tiger Surveillance Dashboard</title>
-    <link rel="stylesheet" href="/static/style.css">
+    <link rel="stylesheet" href="/static/style.css?v=2.2">
     <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🐅</text></svg>">
 </head>
 <body>
@@ -41,6 +41,12 @@
         <div class="control-group">
             <button class="btn btn-mute" id="btnMute" onclick="toggleMute()">🔊 Sound ON</button>
         </div>
+
+        <div class="control-group">
+            <label for="alertTargetInput">📩 Alert To</label>
+            <input type="text" id="alertTargetInput" placeholder="email or +phone (optional)" title="Enter an email address or phone number (+91...) for tiger detection warnings">
+            <button class="btn btn-test" id="btnTestAlert" onclick="sendTestAlert()">Test</button>
+        </div>
     </div>
 
     <!-- ===== Alert Banner ===== -->
@@ -61,6 +67,6 @@
         </div>
     </div>
 
-    <script src="/static/app.js"></script>
+    <script src="/static/app.js?v=2.2"></script>
 </body>
 </html>
