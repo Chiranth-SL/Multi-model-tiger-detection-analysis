@@ -77,7 +77,7 @@ Designed to be **portable across any Windows, macOS, or Linux PC** — **no NVID
 If you clone this repository on a new PC, make sure Git LFS downloads the actual `.pt` model files (not tiny 1 KB pointer files):
 
 ```bash
-git clone -b final https://github.com/Chiranth-SL/Multi-model-tiger-detection-analysis.git
+git clone -b Final https://github.com/Chiranth-SL/Multi-model-tiger-detection-analysis.git
 cd Multi-model-tiger-detection-analysis
 git lfs install
 git lfs pull
